@@ -4311,12 +4311,15 @@ int vpp_acl_add_replace (vpp_acl_t *in_acl, uint32_t *acl_index, bool is_replace
         vpp_rule->tcp_flags_value = in_rule->tcp_flags_value;
         vpp_rule->outer_vlan_id = htons(in_rule->outer_vlan_id);
         vpp_rule->outer_vlan_id_mask = htons(in_rule->outer_vlan_id_mask);
+        vpp_rule->dscp = in_rule->dscp;
+        vpp_rule->dscp_mask = in_rule->dscp_mask;
         vpp_rule->is_permit = (vl_api_acl_action_t)in_rule->action;
         vpp_rule->mirror_action = htonl(in_rule->mirror_action);
 
         SAIVPP_INFO("VPP Rule %u: proto: %u, "
                      "srcport/icmptype: %u-%u, dstport/icmpcode: %u-%u, "
-                     "tcp_flags: mask=0x%x, value=0x%x, action: %s",
+                     "tcp_flags: mask=0x%x, value=0x%x, "
+                     "dscp: %u mask=0x%x, action: %s",
                      idx,
                      vpp_rule->proto,
                      ntohs(vpp_rule->srcport_or_icmptype_first),
@@ -4325,6 +4328,8 @@ int vpp_acl_add_replace (vpp_acl_t *in_acl, uint32_t *acl_index, bool is_replace
                      ntohs(vpp_rule->dstport_or_icmpcode_last),
                      vpp_rule->tcp_flags_mask,
                      vpp_rule->tcp_flags_value,
+                     vpp_rule->dscp,
+                     vpp_rule->dscp_mask,
                      vpp_rule->is_permit ? "permit" : "deny");
     }
     uint32_t context = store_ptr(acl_index);
