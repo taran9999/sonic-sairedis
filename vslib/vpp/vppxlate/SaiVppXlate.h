@@ -538,7 +538,8 @@ typedef enum {
     extern int vpp_acl_del(uint32_t acl_index);
     extern int vpp_sonic_ext_egress_mirror_enable_disable(bool enable);
     extern int vpp_sonic_ext_mirror_encap_fixup_enable_disable(uint32_t sw_if_index,
-				      uint16_t gre_protocol, uint8_t ttl, bool enable);
+				      uint16_t gre_protocol, uint8_t ttl,
+				      uint32_t sample_rate, uint16_t truncate_size, bool enable);
     /* Fixed outer TTL / hop limit of a tunnel's encap (SAI pipe TTL model), 0 = none */
     extern int vpp_sonic_ext_tunnel_encap_ttl_set(uint32_t sw_if_index, uint8_t ttl);
     /* Subnet decap (SAI MP2MP tunnel termination): IP-in-IP packets in vrf_id

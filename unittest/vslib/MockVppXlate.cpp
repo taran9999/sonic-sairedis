@@ -721,6 +721,8 @@ extern "C" int __wrap_vpp_sonic_ext_mirror_encap_fixup_enable_disable(
         uint32_t sw_if_index,
         uint16_t gre_protocol,
         uint8_t ttl,
+        uint32_t sample_rate,
+        uint16_t truncate_size,
         bool enable)
 {
     SWSS_LOG_ENTER();
@@ -728,10 +730,42 @@ extern "C" int __wrap_vpp_sonic_ext_mirror_encap_fixup_enable_disable(
     auto it = vppMock().swifNames.find(sw_if_index);
     const std::string name = it == vppMock().swifNames.end() ? "" : it->second;
 
-    vppMock().fixupCalls.push_back({sw_if_index, gre_protocol, ttl, enable});
+    vppMock().fixupCalls.push_back({sw_if_index, gre_protocol, ttl, sample_rate,
+            truncate_size, enable});
     vppMock().calls.push_back({"vpp_sonic_ext_mirror_encap_fixup_enable_disable",
             name, sw_if_index, gre_protocol, enable});
     return consumeResult(vppMock().fixupResults);
+}
+
+extern "C" int __wrap_vpp_sflow_enable_disable(const char *hwif_name, bool enable)
+{
+    SWSS_LOG_ENTER();
+
+    vppMock().calls.push_back({"vpp_sflow_enable_disable",
+            hwif_name ? hwif_name : "", 0, 0, enable});
+    return 0;
+}
+
+extern "C" int __wrap_vpp_sflow_interface_sampling_rate_set(
+        const char *hwif_name,
+        uint32_t sampling_n)
+{
+    SWSS_LOG_ENTER();
+
+    vppMock().calls.push_back({"vpp_sflow_interface_sampling_rate_set",
+            hwif_name ? hwif_name : "", sampling_n, 0, false});
+    return 0;
+}
+
+extern "C" int __wrap_vpp_sflow_interface_direction_set(
+        const char *hwif_name,
+        uint32_t direction)
+{
+    SWSS_LOG_ENTER();
+
+    vppMock().calls.push_back({"vpp_sflow_interface_direction_set",
+            hwif_name ? hwif_name : "", direction, 0, false});
+    return 0;
 }
 
 extern "C" int __wrap_interface_set_state_by_index(uint32_t sw_if_index, bool is_up)

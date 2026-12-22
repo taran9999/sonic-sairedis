@@ -115,6 +115,8 @@ VPP_TEST_WRAPS = vpp_sonic_ext_feature_get vpp_sonic_ext_copp_neighbor_miss_bind
 				sw_interface_feature_enable_disable \
 				vpp_span_enable_disable vpp_gre_tunnel_add_del \
 				vpp_sonic_ext_mirror_encap_fixup_enable_disable \
+				vpp_sflow_enable_disable vpp_sflow_interface_sampling_rate_set \
+				vpp_sflow_interface_direction_set \
 				interface_set_state_by_index get_sw_if_idx
 tests_LDFLAGS = $(foreach symbol,$(VPP_TEST_WRAPS),-Wl,--wrap=$(symbol))
 

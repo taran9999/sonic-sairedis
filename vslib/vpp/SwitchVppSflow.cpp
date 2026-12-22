@@ -4,6 +4,7 @@
 
 
 #include "meta/sai_serialize.h"
+#include "saisamplepacket.h"
 #include "swss/logger.h"
 #include "vppxlate/SaiVppXlate.h"
 
@@ -49,6 +50,14 @@ sai_status_t SwitchVpp::samplePacketSet(
     sai_status_t status = set_internal(SAI_OBJECT_TYPE_SAMPLEPACKET, sid, attr);
 
     SWSS_LOG_NOTICE("Set sample packet %s status %d", sid.c_str(), status);
+
+    if (status == SAI_STATUS_SUCCESS &&
+            (attr->id == SAI_SAMPLEPACKET_ATTR_SAMPLE_RATE ||
+             attr->id == SAI_SAMPLEPACKET_ATTR_TRUNCATE_ENABLE ||
+             attr->id == SAI_SAMPLEPACKET_ATTR_TRUNCATE_SIZE))
+    {
+        refreshSampledMirrorFixupFromSamplepacket(entry_id);
+    }
 
     return status;
 }
@@ -405,6 +414,21 @@ sai_status_t SwitchVpp::sflowPortSamplePacketSet(
     auto ingress_sp = port_obj.get_linked_object(SAI_OBJECT_TYPE_SAMPLEPACKET, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE);
     auto egress_sp  = port_obj.get_linked_object(SAI_OBJECT_TYPE_SAMPLEPACKET, SAI_PORT_ATTR_EGRESS_SAMPLEPACKET_ENABLE);
 
+    const auto& updated_sp = updating_ingress ? ingress_sp : egress_sp;
+    auto stored_port = get_sai_object(SAI_OBJECT_TYPE_PORT, sai_serialize_object_id(portId));
+    auto stored_sp = stored_port ? stored_port->get_linked_object(
+            SAI_OBJECT_TYPE_SAMPLEPACKET, attr->id) : nullptr;
+
+    // PORT_MIRROR_SAMPLE uses SAMPLEPACKET_TYPE_MIRROR_SESSION; that path
+    // clones via SPAN + sonic-ext sampling, not the VPP sFlow plugin.
+    if (samplepacketIsMirrorSession(updated_sp) ||
+            (!updated_sp && samplepacketIsMirrorSession(stored_sp)))
+    {
+        SWSS_LOG_NOTICE("Skipping sFlow for SAMPLEPACKET_TYPE_MIRROR_SESSION on port %s",
+                sai_serialize_object_id(portId).c_str());
+        return SAI_STATUS_SUCCESS;
+    }
+
     constexpr uint32_t SFLOW_DIRECTION_INGRESS = 1U;
     constexpr uint32_t SFLOW_DIRECTION_EGRESS = 2U;
     uint32_t direction = 0;
@@ -429,7 +453,6 @@ sai_status_t SwitchVpp::sflowPortSamplePacketSet(
     * supply it: the one named by this update, or if the update cleared this
     * direction, the one still bound to the opposite direction.
     */
-    const auto& updated_sp = updating_ingress ? ingress_sp : egress_sp;
     const auto& other_sp   = updating_ingress ? egress_sp  : ingress_sp;
     const auto& sp_obj     = updated_sp ? updated_sp : other_sp;
 

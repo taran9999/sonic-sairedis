@@ -2343,6 +2343,8 @@ namespace saivs
                 uint32_t gre_instance; // GRE tunnel instance for erspan
                 uint16_t gre_protocol; // ethertype stamped by the mirror-encap-fixup node
                 uint8_t ttl;           // exact outer TTL stamped by the fixup node
+                uint32_t sample_rate;  // 1-in-N; 0 or 1 = every packet
+                uint16_t truncate_size; // max inner L2 bytes; 0 = no truncation
 
                 // FIB this session alone owns, used as the GRE tunnel's outer table so
                 // the collector host route can never collide with an orchagent route or
@@ -2368,6 +2370,8 @@ namespace saivs
                 sai_object_id_t session_oid;
                 bool rx;
                 bool tx;
+                bool sampled_rx;
+                bool sampled_tx;
                 uint32_t dst_sw_if_idx;
             };
 
@@ -2423,6 +2427,31 @@ namespace saivs
             sai_status_t bindMirrorPort(
                     _In_ sai_object_id_t portId,
                     _In_ const sai_attribute_t* attr);
+
+            int programMirrorEncapFixup(
+                    _In_ const MirrorSessionInfo &info,
+                    _In_ bool enable);
+
+            bool samplepacketIsMirrorSession(
+                    _In_ const std::shared_ptr<SaiDBObject> &sp) const;
+
+            void readSamplepacketRateTruncate(
+                    _In_ const std::shared_ptr<SaiDBObject> &sp,
+                    _Out_ uint32_t &rate,
+                    _Out_ uint16_t &truncate) const;
+
+            void applySamplepacketToErspanSession(
+                    _In_ sai_object_id_t session_oid,
+                    _In_ const std::shared_ptr<SaiDBObject> &sp);
+
+            bool sessionHasSampledBinding(
+                    _In_ sai_object_id_t session_oid) const;
+
+            void clearMirrorSessionSampling(
+                    _In_ sai_object_id_t session_oid);
+
+            void refreshSampledMirrorFixupFromSamplepacket(
+                    _In_ sai_object_id_t samplepacket_id);
         private:
 
             // A failed list replacement can commit one direction. Do not use

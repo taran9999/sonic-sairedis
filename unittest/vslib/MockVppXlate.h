@@ -217,6 +217,8 @@ struct VppMirrorFixupCall
     uint32_t sw_if_index;
     uint16_t gre_protocol;
     uint8_t ttl;
+    uint32_t sample_rate;
+    uint16_t truncate_size;
     bool enable;
 };
 

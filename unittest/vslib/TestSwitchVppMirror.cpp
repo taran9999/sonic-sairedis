@@ -1,6 +1,7 @@
 #include "SwitchVppTestHarness.h"
 
 #include "meta/sai_serialize.h"
+#include "saisamplepacket.h"
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -221,6 +222,62 @@ namespace
                     attr.value.objlist.count = 1;
                     attr.value.objlist.list = &list;
                 }
+
+                return m_sw->set(SAI_OBJECT_TYPE_PORT, sai_serialize_object_id(port), &attr);
+            }
+
+            sai_status_t createSamplepacket(
+                    sai_object_id_t& oid,
+                    uint32_t rate,
+                    sai_samplepacket_type_t type,
+                    bool truncate_enable = false,
+                    uint32_t truncate_size = 0)
+            {
+                SWSS_LOG_ENTER();
+
+                oid = m_mgr->allocateNewObjectId(SAI_OBJECT_TYPE_SAMPLEPACKET, m_switchId);
+
+                std::vector<sai_attribute_t> attrs;
+                sai_attribute_t attr {};
+
+                attr.id = SAI_SAMPLEPACKET_ATTR_SAMPLE_RATE;
+                attr.value.u32 = rate;
+                attrs.push_back(attr);
+
+                attr = {};
+                attr.id = SAI_SAMPLEPACKET_ATTR_TYPE;
+                attr.value.s32 = type;
+                attrs.push_back(attr);
+
+                if (truncate_enable)
+                {
+                    attr = {};
+                    attr.id = SAI_SAMPLEPACKET_ATTR_TRUNCATE_ENABLE;
+                    attr.value.booldata = true;
+                    attrs.push_back(attr);
+
+                    attr = {};
+                    attr.id = SAI_SAMPLEPACKET_ATTR_TRUNCATE_SIZE;
+                    attr.value.u32 = truncate_size;
+                    attrs.push_back(attr);
+                }
+
+                return m_sw->create(SAI_OBJECT_TYPE_SAMPLEPACKET,
+                        sai_serialize_object_id(oid), m_switchId,
+                        static_cast<uint32_t>(attrs.size()), attrs.data());
+            }
+
+            sai_status_t setPortOid(
+                    sai_object_id_t port,
+                    sai_attr_id_t attrId,
+                    sai_object_id_t oid)
+            {
+                SWSS_LOG_ENTER();
+
+                sai_attribute_t attr {};
+
+                attr.id = attrId;
+                attr.value.oid = oid;
 
                 return m_sw->set(SAI_OBJECT_TYPE_PORT, sai_serialize_object_id(port), &attr);
             }
@@ -686,6 +743,8 @@ TEST_F(SwitchVppMirrorTest, erspanCreateProgramsFibGreAdminUpAndFixupInOrder)
     EXPECT_TRUE(vppMock().fixupCalls[0].enable);
     EXPECT_EQ(DEFAULT_GRE, vppMock().fixupCalls[0].gre_protocol);
     EXPECT_EQ(DEFAULT_TTL, vppMock().fixupCalls[0].ttl);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
     EXPECT_EQ(info.sw_if_index, vppMock().fixupCalls[0].sw_if_index);
 
     EXPECT_LT(vppCallIndex("ip_vrf_add", ""), vppCallIndex("ip_route_add_del", "10.0.0.50/32"));
@@ -720,6 +779,8 @@ TEST_F(SwitchVppMirrorTest, erspanCreateDefaultsGreProtocolAndTtlWhenOmitted)
     ASSERT_EQ(1u, vppMock().fixupCalls.size());
     EXPECT_EQ(DEFAULT_GRE, vppMock().fixupCalls[0].gre_protocol);
     EXPECT_EQ(DEFAULT_TTL, vppMock().fixupCalls[0].ttl);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
 }
 
 TEST_F(SwitchVppMirrorTest, erspanCreateRejectsTtlZero)
@@ -878,6 +939,8 @@ TEST_F(SwitchVppMirrorTest, setErspanTtlReenablesFixup)
     EXPECT_TRUE(vppMock().fixupCalls[0].enable);
     EXPECT_EQ(64, vppMock().fixupCalls[0].ttl);
     EXPECT_EQ(DEFAULT_GRE, vppMock().fixupCalls[0].gre_protocol);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
 
     attr = {};
     attr.id = SAI_MIRROR_SESSION_ATTR_TTL;
@@ -926,6 +989,8 @@ TEST_F(SwitchVppMirrorTest, setErspanGreProtocolReenablesFixup)
     ASSERT_EQ(1u, vppMock().fixupCalls.size());
     EXPECT_EQ(0x22EB, vppMock().fixupCalls[0].gre_protocol);
     EXPECT_EQ(DEFAULT_TTL, vppMock().fixupCalls[0].ttl);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
 }
 
 TEST_F(SwitchVppMirrorTest, setSpanMonitorPortOnlyPersists)
@@ -1357,4 +1422,179 @@ TEST_F(SwitchVppMirrorTest, greDeleteFailureWithholdsInstance)
 
     ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(next));
     EXPECT_EQ(1u, m_sw->m_mirror_sessions[next].gre_instance);
+}
+
+TEST_F(SwitchVppMirrorTest, mirrorSessionSamplepacketDoesNotProgramSflow)
+{
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 2, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+
+    EXPECT_TRUE(vppCallsTo("vpp_sflow_enable_disable").empty());
+    EXPECT_TRUE(vppCallsTo("vpp_sflow_interface_sampling_rate_set").empty());
+    EXPECT_TRUE(vppCallsTo("vpp_sflow_interface_direction_set").empty());
+}
+
+TEST_F(SwitchVppMirrorTest, slowPathSamplepacketProgramsSflow)
+{
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 1000, SAI_SAMPLEPACKET_TYPE_SLOW_PATH));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+
+    auto enables = vppCallsTo("vpp_sflow_enable_disable");
+    auto rates = vppCallsTo("vpp_sflow_interface_sampling_rate_set");
+    auto dirs = vppCallsTo("vpp_sflow_interface_direction_set");
+
+    ASSERT_EQ(1u, enables.size());
+    EXPECT_TRUE(enables[0].flag);
+    EXPECT_EQ("bobm1", enables[0].name);
+
+    ASSERT_EQ(1u, rates.size());
+    EXPECT_EQ(1000u, rates[0].id);
+
+    ASSERT_EQ(1u, dirs.size());
+    EXPECT_EQ(1u, dirs[0].id);
+}
+
+TEST_F(SwitchVppMirrorTest, sampleMirrorBindProgramsSpanAndFixupRateTruncate)
+{
+    sai_object_id_t session = SAI_NULL_OBJECT_ID;
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(session));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 2, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION, true, 128));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION, session));
+
+    ASSERT_EQ(1u, vppMock().spanCalls.size());
+    EXPECT_EQ(SOURCE_IDX, vppMock().spanCalls[0].from);
+    EXPECT_EQ(m_sw->m_mirror_sessions[session].sw_if_index, vppMock().spanCalls[0].to);
+    EXPECT_EQ(1u, vppMock().spanCalls[0].state);
+
+    ASSERT_EQ(1u, vppMock().fixupCalls.size());
+    EXPECT_TRUE(vppMock().fixupCalls[0].enable);
+    EXPECT_EQ(2u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(128u, vppMock().fixupCalls[0].truncate_size);
+    EXPECT_EQ(DEFAULT_GRE, vppMock().fixupCalls[0].gre_protocol);
+    EXPECT_EQ(DEFAULT_TTL, vppMock().fixupCalls[0].ttl);
+
+    EXPECT_EQ(2u, m_sw->m_mirror_sessions[session].sample_rate);
+    EXPECT_EQ(128u, m_sw->m_mirror_sessions[session].truncate_size);
+    EXPECT_TRUE(m_sw->m_port_mirror_bindings[m_source].sampled_rx);
+}
+
+TEST_F(SwitchVppMirrorTest, sampleMirrorBindWithoutTruncateLeavesSizeZero)
+{
+    sai_object_id_t session = SAI_NULL_OBJECT_ID;
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(session));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 4, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION, session));
+
+    ASSERT_EQ(1u, vppMock().fixupCalls.size());
+    EXPECT_EQ(4u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
+}
+
+TEST_F(SwitchVppMirrorTest, sampleMirrorUnbindClearsSamplingOnFixup)
+{
+    sai_object_id_t session = SAI_NULL_OBJECT_ID;
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(session));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 2, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION, true, 128));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION, session));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION, SAI_NULL_OBJECT_ID));
+
+    ASSERT_EQ(1u, vppMock().spanCalls.size());
+    EXPECT_EQ(0u, vppMock().spanCalls[0].state);
+
+    ASSERT_EQ(1u, vppMock().fixupCalls.size());
+    EXPECT_TRUE(vppMock().fixupCalls[0].enable);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(0u, vppMock().fixupCalls[0].truncate_size);
+
+    EXPECT_EQ(0u, m_sw->m_mirror_sessions[session].sample_rate);
+    EXPECT_EQ(0u, m_sw->m_mirror_sessions[session].truncate_size);
+    EXPECT_TRUE(m_sw->m_port_mirror_bindings.empty());
+}
+
+TEST_F(SwitchVppMirrorTest, sampleMirrorEgressBindsTx)
+{
+    sai_object_id_t session = SAI_NULL_OBJECT_ID;
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(session));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 8, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_EGRESS_SAMPLEPACKET_ENABLE, sample));
+    clearVppLogs();
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_EGRESS_SAMPLE_MIRROR_SESSION, session));
+
+    ASSERT_EQ(1u, vppMock().spanCalls.size());
+    EXPECT_EQ(2u, vppMock().spanCalls[0].state);
+    EXPECT_TRUE(m_sw->m_port_mirror_bindings[m_source].sampled_tx);
+    EXPECT_FALSE(m_sw->m_port_mirror_bindings[m_source].sampled_rx);
+
+    ASSERT_EQ(1u, vppMock().fixupCalls.size());
+    EXPECT_EQ(8u, vppMock().fixupCalls[0].sample_rate);
+}
+
+TEST_F(SwitchVppMirrorTest, samplepacketSetRateRefreshesBoundSession)
+{
+    sai_object_id_t session = SAI_NULL_OBJECT_ID;
+    sai_object_id_t sample = SAI_NULL_OBJECT_ID;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createErspan(session));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, createSamplepacket(
+                sample, 2, SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, setPortOid(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE, sample));
+    ASSERT_EQ(SAI_STATUS_SUCCESS, bindPort(
+                m_source, SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION, session));
+    clearVppLogs();
+
+    sai_attribute_t attr {};
+
+    attr.id = SAI_SAMPLEPACKET_ATTR_SAMPLE_RATE;
+    attr.value.u32 = 10;
+
+    ASSERT_EQ(SAI_STATUS_SUCCESS, m_sw->set(
+                SAI_OBJECT_TYPE_SAMPLEPACKET, sai_serialize_object_id(sample), &attr));
+
+    ASSERT_EQ(1u, vppMock().fixupCalls.size());
+    EXPECT_EQ(10u, vppMock().fixupCalls[0].sample_rate);
+    EXPECT_EQ(10u, m_sw->m_mirror_sessions[session].sample_rate);
 }

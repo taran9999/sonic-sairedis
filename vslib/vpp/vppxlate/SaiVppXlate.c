@@ -4693,7 +4693,8 @@ int vpp_sonic_ext_egress_mirror_enable_disable(bool enable)
 }
 
 int vpp_sonic_ext_mirror_encap_fixup_enable_disable(uint32_t sw_if_index,
-				      uint16_t gre_protocol, uint8_t ttl, bool enable)
+				      uint16_t gre_protocol, uint8_t ttl,
+				      uint32_t sample_rate, uint16_t truncate_size, bool enable)
 {
     vat_main_t *vam = &vat_main;
     vl_api_sonic_ext_mirror_encap_fixup_enable_disable_t *mp;
@@ -4710,12 +4711,14 @@ int vpp_sonic_ext_mirror_encap_fixup_enable_disable(uint32_t sw_if_index,
     mp->gre_protocol = htons(gre_protocol);
     mp->hop_limit = ttl;
     mp->enable = enable;
+    mp->sample_rate = htonl(sample_rate);
+    mp->truncate_size = htons(truncate_size);
 
     S (mp);
     WR (ret);
 
-    SAIVPP_INFO("sonic_ext mirror encap fixup: sw_if_index=%u gre_protocol=0x%04x ttl=%u enable=%d ret=%d",
-		sw_if_index, gre_protocol, ttl, enable, ret);
+    SAIVPP_INFO("sonic_ext mirror encap fixup: sw_if_index=%u gre_protocol=0x%04x ttl=%u sample_rate=%u truncate_size=%u enable=%d ret=%d",
+		sw_if_index, gre_protocol, ttl, sample_rate, truncate_size, enable, ret);
 
     VPP_UNLOCK();
 

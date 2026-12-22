@@ -2,6 +2,8 @@
 #include "SwitchVppUtils.h"
 
 #include "meta/sai_serialize.h"
+#include "saisamplepacket.h"
+#include "saiport.h"
 #include "swss/logger.h"
 #include "vppxlate/SaiVppXlate.h"
 
@@ -171,21 +173,24 @@ sai_status_t SwitchVpp::createMirrorSession(
             return SAI_STATUS_FAILURE;
         }
 
+        info.sw_if_index = gre_sw_if_index;
+        info.is_erspan = true;
+        info.gre_protocol = gre_protocol;
+        info.ttl = session_ttl;
+        info.sample_rate = 0;
+        info.truncate_size = 0;
+
         // Stamp the exact outer TTL and Everflow GRE ethertype on the encapped
         // copy: a stock TEB tunnel carries neither. Registered per tunnel
-        // sw_if_index and torn down with the session.
-        int fixup_ret = vpp_sonic_ext_mirror_encap_fixup_enable_disable(gre_sw_if_index, gre_protocol, session_ttl, true);
+        // sw_if_index and torn down with the session. sample_rate/truncate_size
+        // stay 0 until a SAMPLE_MIRROR_SESSION bind (full Everflow).
+        int fixup_ret = programMirrorEncapFixup(info, true);
         if(fixup_ret != 0) {
             SWSS_LOG_ERROR("Failed to register mirror encap fixup on gre tunnel %s (sw_if_index %u), ret=%d", gre_ifname.c_str(), gre_sw_if_index, fixup_ret);
             removeGreMirrorTunnel(info);
             destroyErspanOuterFib(info);
             return SAI_STATUS_FAILURE;
         }
-
-        info.sw_if_index = gre_sw_if_index;
-        info.is_erspan = true;
-        info.gre_protocol = gre_protocol;
-        info.ttl = session_ttl;
     } else {
         SWSS_LOG_ERROR("Unsupported mirror session type %d", mirror_type);
         return SAI_STATUS_FAILURE;
@@ -195,7 +200,7 @@ sai_status_t SwitchVpp::createMirrorSession(
     if(create_status != SAI_STATUS_SUCCESS) {
         SWSS_LOG_ERROR("Failed to create mirror session %s in SAI DB, status=%d", sid.c_str(), create_status);
         if(info.is_erspan) {
-            vpp_sonic_ext_mirror_encap_fixup_enable_disable(info.sw_if_index, 0, 0, false);
+            programMirrorEncapFixup(info, false);
             int ret = removeGreMirrorTunnel(info);
             if(ret != 0) {
                 SWSS_LOG_ERROR("Failed to remove GRE tunnel for ERSPAN session after SAI DB create failure, ret=%d", ret);
@@ -235,7 +240,7 @@ sai_status_t SwitchVpp::removeMirrorSession(
 
     if(info.is_erspan) {
         // Disable the fixup feature while the tunnel sw_if_index is still valid.
-        vpp_sonic_ext_mirror_encap_fixup_enable_disable(info.sw_if_index, 0, 0, false);
+        programMirrorEncapFixup(info, false);
 
         int ret = removeGreMirrorTunnel(info);
         if(ret != 0) {
@@ -565,18 +570,212 @@ sai_status_t SwitchVpp::setMirrorSession(
                 return SAI_STATUS_INVALID_ATTR_VALUE_0;
             }
             info.ttl = attr->value.u8;
-            vpp_sonic_ext_mirror_encap_fixup_enable_disable(info.sw_if_index, info.gre_protocol, info.ttl, true);
+            programMirrorEncapFixup(info, true);
             SWSS_LOG_NOTICE("ERSPAN session %s ttl updated to %u", sid.c_str(), info.ttl);
         }
         else if (attr->id == SAI_MIRROR_SESSION_ATTR_GRE_PROTOCOL_TYPE)
         {
             info.gre_protocol = attr->value.u16;
-            vpp_sonic_ext_mirror_encap_fixup_enable_disable(info.sw_if_index, info.gre_protocol, info.ttl, true);
+            programMirrorEncapFixup(info, true);
             SWSS_LOG_NOTICE("ERSPAN session %s gre protocol updated to 0x%04x", sid.c_str(), info.gre_protocol);
         }
     }
 
     return set_internal(SAI_OBJECT_TYPE_MIRROR_SESSION, sid, attr);
+}
+
+int SwitchVpp::programMirrorEncapFixup(
+        _In_ const MirrorSessionInfo &info,
+        _In_ bool enable)
+{
+    SWSS_LOG_ENTER();
+
+    if (!enable)
+    {
+        return vpp_sonic_ext_mirror_encap_fixup_enable_disable(
+                info.sw_if_index, 0, 0, 0, 0, false);
+    }
+
+    return vpp_sonic_ext_mirror_encap_fixup_enable_disable(
+            info.sw_if_index, info.gre_protocol, info.ttl,
+            info.sample_rate, info.truncate_size, true);
+}
+
+bool SwitchVpp::samplepacketIsMirrorSession(
+        _In_ const std::shared_ptr<SaiDBObject> &sp) const
+{
+    SWSS_LOG_ENTER();
+
+    if (!sp)
+    {
+        return false;
+    }
+
+    sai_attribute_t attr{};
+    attr.id = SAI_SAMPLEPACKET_ATTR_TYPE;
+    if (sp->get_attr(attr) != SAI_STATUS_SUCCESS)
+    {
+        return false;
+    }
+
+    return attr.value.s32 == SAI_SAMPLEPACKET_TYPE_MIRROR_SESSION;
+}
+
+void SwitchVpp::readSamplepacketRateTruncate(
+        _In_ const std::shared_ptr<SaiDBObject> &sp,
+        _Out_ uint32_t &rate,
+        _Out_ uint16_t &truncate) const
+{
+    SWSS_LOG_ENTER();
+
+    rate = 0;
+    truncate = 0;
+
+    if (!sp)
+    {
+        return;
+    }
+
+    sai_attribute_t attr{};
+    attr.id = SAI_SAMPLEPACKET_ATTR_SAMPLE_RATE;
+    if (sp->get_attr(attr) == SAI_STATUS_SUCCESS)
+    {
+        rate = attr.value.u32;
+    }
+
+    attr = {};
+    attr.id = SAI_SAMPLEPACKET_ATTR_TRUNCATE_ENABLE;
+    if (sp->get_attr(attr) != SAI_STATUS_SUCCESS || !attr.value.booldata)
+    {
+        return;
+    }
+
+    attr = {};
+    attr.id = SAI_SAMPLEPACKET_ATTR_TRUNCATE_SIZE;
+    if (sp->get_attr(attr) != SAI_STATUS_SUCCESS)
+    {
+        return;
+    }
+
+    truncate = attr.value.u32 > 0xffffu ? (uint16_t)0xffff : (uint16_t)attr.value.u32;
+}
+
+void SwitchVpp::applySamplepacketToErspanSession(
+        _In_ sai_object_id_t session_oid,
+        _In_ const std::shared_ptr<SaiDBObject> &sp)
+{
+    SWSS_LOG_ENTER();
+
+    auto it = m_mirror_sessions.find(session_oid);
+    if (it == m_mirror_sessions.end() || !it->second.is_erspan)
+    {
+        return;
+    }
+
+    readSamplepacketRateTruncate(sp, it->second.sample_rate, it->second.truncate_size);
+    programMirrorEncapFixup(it->second, true);
+}
+
+bool SwitchVpp::sessionHasSampledBinding(
+        _In_ sai_object_id_t session_oid) const
+{
+    SWSS_LOG_ENTER();
+
+    for (const auto &kv : m_port_mirror_bindings)
+    {
+        if (kv.second.session_oid == session_oid &&
+                (kv.second.sampled_rx || kv.second.sampled_tx))
+        {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+void SwitchVpp::clearMirrorSessionSampling(
+        _In_ sai_object_id_t session_oid)
+{
+    SWSS_LOG_ENTER();
+
+    auto it = m_mirror_sessions.find(session_oid);
+    if (it == m_mirror_sessions.end() || !it->second.is_erspan)
+    {
+        return;
+    }
+
+    if (it->second.sample_rate == 0 && it->second.truncate_size == 0)
+    {
+        return;
+    }
+
+    it->second.sample_rate = 0;
+    it->second.truncate_size = 0;
+    programMirrorEncapFixup(it->second, true);
+}
+
+void SwitchVpp::refreshSampledMirrorFixupFromSamplepacket(
+        _In_ sai_object_id_t samplepacket_id)
+{
+    SWSS_LOG_ENTER();
+
+    auto sp = get_sai_object(SAI_OBJECT_TYPE_SAMPLEPACKET,
+            sai_serialize_object_id(samplepacket_id));
+    if (!samplepacketIsMirrorSession(sp))
+    {
+        return;
+    }
+
+    for (const auto &kv : m_port_mirror_bindings)
+    {
+        if (!kv.second.sampled_rx && !kv.second.sampled_tx)
+        {
+            continue;
+        }
+
+        auto port_obj = get_sai_object(SAI_OBJECT_TYPE_PORT,
+                sai_serialize_object_id(kv.first));
+        if (!port_obj)
+        {
+            continue;
+        }
+
+        if (kv.second.sampled_rx)
+        {
+            auto ingress_sp = port_obj->get_linked_object(
+                    SAI_OBJECT_TYPE_SAMPLEPACKET,
+                    SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE);
+            if (ingress_sp && ingress_sp->get_id() == sai_serialize_object_id(samplepacket_id))
+            {
+                applySamplepacketToErspanSession(kv.second.session_oid, ingress_sp);
+            }
+        }
+
+        if (kv.second.sampled_tx)
+        {
+            auto egress_sp = port_obj->get_linked_object(
+                    SAI_OBJECT_TYPE_SAMPLEPACKET,
+                    SAI_PORT_ATTR_EGRESS_SAMPLEPACKET_ENABLE);
+            if (egress_sp && egress_sp->get_id() == sai_serialize_object_id(samplepacket_id))
+            {
+                applySamplepacketToErspanSession(kv.second.session_oid, egress_sp);
+            }
+        }
+    }
+}
+
+static bool mirrorBindIsIngress(
+        sai_attr_id_t attr_id)
+{
+    return attr_id == SAI_PORT_ATTR_INGRESS_MIRROR_SESSION ||
+           attr_id == SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION;
+}
+
+static bool mirrorBindIsSampled(
+        sai_attr_id_t attr_id)
+{
+    return attr_id == SAI_PORT_ATTR_INGRESS_SAMPLE_MIRROR_SESSION ||
+           attr_id == SAI_PORT_ATTR_EGRESS_SAMPLE_MIRROR_SESSION;
 }
 
 sai_status_t SwitchVpp::bindMirrorPort(
@@ -586,6 +785,8 @@ sai_status_t SwitchVpp::bindMirrorPort(
     SWSS_LOG_ENTER();
 
     auto sid = sai_serialize_object_id(portId);
+    const bool ingress = mirrorBindIsIngress(attr->id);
+    const bool sampled = mirrorBindIsSampled(attr->id);
 
     std::string src_hwif = m_ifaceRegistry.resolveHwIfName(portId, 0);
     if(src_hwif.empty()) {
@@ -626,7 +827,17 @@ sai_status_t SwitchVpp::bindMirrorPort(
                     return SAI_STATUS_FAILURE;
                 }
 
-                (attr->id == SAI_PORT_ATTR_INGRESS_MIRROR_SESSION) ? pmb.rx = true : pmb.tx = true;
+                if (ingress) {
+                    pmb.rx = true;
+                    if (sampled) {
+                        pmb.sampled_rx = true;
+                    }
+                } else {
+                    pmb.tx = true;
+                    if (sampled) {
+                        pmb.sampled_tx = true;
+                    }
+                }
 
                 // 1 = RX, 2 = TX, 3 = both
                 uint32_t state = (pmb.rx ? 1 : 0) | (pmb.tx ? 2 : 0);
@@ -638,6 +849,17 @@ sai_status_t SwitchVpp::bindMirrorPort(
                     SWSS_LOG_ERROR("vpp span enable disable failed for port %s: src_sw_if=%u, dst_sw_if=%u, state=%u, ret=%d", sid.c_str(), src_sw_if, it->second.sw_if_index, state, ret);
                     return SAI_STATUS_FAILURE;
                 }
+
+                if (sampled)
+                {
+                    sai_attr_id_t sp_attr = ingress ?
+                            SAI_PORT_ATTR_INGRESS_SAMPLEPACKET_ENABLE :
+                            SAI_PORT_ATTR_EGRESS_SAMPLEPACKET_ENABLE;
+                    auto port_obj = get_sai_object(SAI_OBJECT_TYPE_PORT, sid);
+                    auto sp = port_obj ? port_obj->get_linked_object(
+                            SAI_OBJECT_TYPE_SAMPLEPACKET, sp_attr) : nullptr;
+                    applySamplepacketToErspanSession(session_oid, sp);
+                }
             }
         } else {
             auto pmb_it = m_port_mirror_bindings.find(portId);
@@ -647,8 +869,19 @@ sai_status_t SwitchVpp::bindMirrorPort(
             }
 
             PortMirrorBinding& pmb = pmb_it->second;
+            const sai_object_id_t session_oid = pmb.session_oid;
 
-            (attr->id == SAI_PORT_ATTR_INGRESS_MIRROR_SESSION) ? pmb.rx = false : pmb.tx = false;
+            if (ingress) {
+                pmb.rx = false;
+                if (sampled) {
+                    pmb.sampled_rx = false;
+                }
+            } else {
+                pmb.tx = false;
+                if (sampled) {
+                    pmb.sampled_tx = false;
+                }
+            }
 
             // 1 = RX, 2 = TX, 3 = both, 0 = none
             uint32_t state = (pmb.rx ? 1 : 0) | (pmb.tx ? 2 : 0);
@@ -671,6 +904,11 @@ sai_status_t SwitchVpp::bindMirrorPort(
                     SWSS_LOG_ERROR("vpp span disable failed for port %s: src_sw_if=%u, ret=%d", sid.c_str(), src_sw_if, ret);
                     return SAI_STATUS_FAILURE;
                 }
+            }
+
+            if (sampled && !sessionHasSampledBinding(session_oid))
+            {
+                clearMirrorSessionSampling(session_oid);
             }
         }
     }
